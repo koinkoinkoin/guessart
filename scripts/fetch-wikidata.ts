@@ -1,7 +1,8 @@
 /**
  * Stage 1 of data preparation: fetch raw painting metadata from Wikidata.
  *
- * 1. List paintings (P31 = Q3305213) having at least MIN_SITELINKS sitelinks.
+ * 1. List paintings (P31 = Q3305213) having at least MIN_SITELINKS sitelinks,
+ *    plus series, frescoes and altarpieces (see EXTRA_CLASSES).
  *    A range filter on sitelinks times out on the public SPARQL endpoint, so we
  *    issue one indexed query per exact sitelink count.
  * 2. Fetch the entities (labels + a subset of claims) through wbgetentities.
@@ -15,16 +16,29 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { loadSitelinks } from "./lib/extract.ts";
+import { request, sleep } from "./lib/http.ts";
 import { MUSEUM_ALIASES } from "../src/taxonomy/museums.ts";
 
-const USER_AGENT =
-  "guessart-data-prep/0.1 (https://github.com/koinkoinkoin/guessart)";
 const SPARQL = "https://query.wikidata.org/sparql";
 const API = "https://www.wikidata.org/w/api.php";
 
 const MIN_SITELINKS = 5;
 const MAX_SITELINKS = 200; // Mona Lisa, the most linked painting, has ~146.
 const PAINTING = "Q3305213";
+/** Painted works that Wikidata does not class as "painting". */
+const EXTRA_CLASSES = [
+  "Q15727816", // painting series
+  "Q18573970", // group of paintings
+  "Q16905563", // cycle of paintings
+  "Q22669139", // fresco
+  "Q134194", // fresco painting
+  "Q99516640", // wall painting
+  "Q16905550", // cycle of frescoes
+  "Q1278452", // polyptych
+  "Q79218", // triptych
+  "Q11801536", // winged altarpiece
+];
 
 const CACHE = path.join("data", ".cache");
 const SITELINKS_DIR = path.join(CACHE, "sitelinks");
@@ -71,57 +85,37 @@ export interface RawEntity {
   sitelinks?: number;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function request(url: string, init: RequestInit, tries = 8): Promise<string> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      const res = await fetch(url, {
-        ...init,
-        headers: { "User-Agent": USER_AGENT, ...init.headers },
-        signal: AbortSignal.timeout(90_000),
-      });
-      if (res.ok) return await res.text();
-      if (res.status === 429) {
-        // Rate limited: honour Retry-After (seconds), default to one minute.
-        const wait = Number(res.headers.get("retry-after")) || 60;
-        console.warn(`  rate limited, waiting ${wait}s`);
-        await sleep(wait * 1000);
-      }
-      throw new Error(`HTTP ${res.status}`);
-    } catch (err) {
-      if (attempt >= tries) throw err;
-      console.warn(`  retry ${attempt} (${(err as Error).message})`);
-      await sleep(attempt * 5000);
-    }
-  }
+function sparqlCsv(query: string): Promise<string> {
+  return request(SPARQL, {
+    method: "POST",
+    headers: {
+      Accept: "text/csv",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ query }),
+  });
 }
 
 async function listPaintings(): Promise<Map<string, number>> {
   mkdirSync(SITELINKS_DIR, { recursive: true });
-  const result = new Map<string, number>();
   for (let n = MIN_SITELINKS; n <= MAX_SITELINKS; n++) {
     const file = path.join(SITELINKS_DIR, `${n}.csv`);
     if (!existsSync(file)) {
       const query = `SELECT ?p WHERE { ?p wikibase:sitelinks ${n} ; wdt:P31 wd:${PAINTING} }`;
-      const csv = await request(SPARQL, {
-        method: "POST",
-        headers: {
-          Accept: "text/csv",
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body: new URLSearchParams({ query }),
-      });
-      writeFileSync(file, csv);
+      writeFileSync(file, await sparqlCsv(query));
       console.log(`sitelinks=${n}: fetched`);
       await sleep(500);
     }
-    for (const line of readFileSync(file, "utf8").split(/\r?\n/).slice(1)) {
-      const id = line.trim().split("/").pop();
-      if (id && /^Q\d+$/.test(id)) result.set(id, n);
-    }
   }
-  return result;
+  // Other painted works (series, frescoes, altarpieces): few enough items for
+  // a single range query.
+  const extra = path.join(SITELINKS_DIR, "extra.csv");
+  if (!existsSync(extra)) {
+    const query = `SELECT DISTINCT ?p ?sl WHERE { VALUES ?t { ${EXTRA_CLASSES.map((c) => `wd:${c}`).join(" ")} } ?p wdt:P31 ?t ; wikibase:sitelinks ?sl . FILTER(?sl >= ${MIN_SITELINKS}) }`;
+    writeFileSync(extra, await sparqlCsv(query));
+    console.log("extra classes: fetched");
+  }
+  return loadSitelinks();
 }
 
 /** Keep the best-ranked statements only (preferred if any, else normal). */

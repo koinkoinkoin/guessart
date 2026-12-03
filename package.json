@@ -5,11 +5,18 @@
   "type": "module",
   "scripts": {
     "data:fetch": "tsx scripts/fetch-wikidata.ts",
-    "data:build": "tsx scripts/build-dataset.ts --report"
+    "data:build": "tsx scripts/build-dataset.ts --report",
+    "data:images": "tsx scripts/prepare-images.ts",
+    "data": "npm run data:fetch && npm run data:build && npm run data:images",
+    "test": "vitest run"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "tsx": "^4.19.2",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "sharp": "^0.35.6"
   }
 }

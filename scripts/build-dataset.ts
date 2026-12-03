@@ -13,14 +13,12 @@ import { extract, labelsOf, loadSitelinks, loadStore, type Candidates, type RawP
 import { MOVEMENTS, type MovementId } from "../src/taxonomy/movements.ts";
 import { ARTIST_CITIZENSHIP_FIXES, COUNTRIES, type CountryId } from "../src/taxonomy/countries.ts";
 import { GENRES, type GenreId } from "../src/taxonomy/genres.ts";
+import { CONFIG } from "../src/config.ts";
 import { MUSEUM_ALIASES } from "../src/taxonomy/museums.ts";
 
-/** Guessable corpus: paintings with at least this many sitelinks. */
-const MIN_SITELINKS_GUESSABLE = 6;
-/** Number of targets kept (most linked first). */
-const TARGET_COUNT = 400;
+const MIN_SITELINKS_GUESSABLE = CONFIG.data.minSitelinksGuessable;
 /**
- * Public-domain screen for targets, fixed (not derived from today's date) so
+ * Public-domain screen for target candidates, fixed (not derived from today's date) so
  * the build is reproducible. Each retained image's licence is then checked on
  * Wikimedia Commons by the image stage.
  */
@@ -46,9 +44,14 @@ export interface Painting {
   countrySource: Source | null;
   genres: GenreId[];
   museum: { id: string; name: Labels } | null;
-  /** Wikimedia Commons file name; only set for targets. */
+  /**
+   * Target candidate: every axis filled, public domain, has an image, and
+   * within the per-artist cap. The image stage keeps the first
+   * CONFIG.data.targetCount candidates whose Commons licence checks out.
+   */
+  candidate: boolean;
+  /** Wikimedia Commons file name; only set for candidates. */
   image: string | null;
-  target: boolean;
 }
 
 function index<K extends string>(table: Record<K, { wikidata: readonly string[] }>) {
@@ -107,7 +110,9 @@ for (const p of raw)
   for (const id of new Set([...p.collectionIds, ...p.locationIds]))
     holderCount.set(id, (holderCount.get(id) ?? 0) + 1);
 function resolveMuseum(p: RawPainting): string | null {
-  const pool = p.collectionIds.length ? p.collectionIds : p.locationIds;
+  // A bare country as location ("France") is not a museum.
+  const real = (ids: string[]) => ids.filter((id) => !countryIndex.has(id));
+  const pool = real(p.collectionIds).length ? real(p.collectionIds) : real(p.locationIds);
   let best: string | null = null;
   for (const id of pool)
     if (best === null || holderCount.get(id)! > holderCount.get(best)!) best = id;
@@ -136,8 +141,8 @@ const paintings: Painting[] = raw.map((p) => {
     countrySource: country.source,
     genres: genre.values,
     museum: museumId ? { id: museumId, name: labels(museumId) } : null,
+    candidate: false,
     image: null,
-    target: false,
   };
 });
 
@@ -157,8 +162,13 @@ const eligible = paintings.filter((p) => {
   const r = rawById.get(p.id)!;
   return complete(p) && r.image !== null && isPublicDomain(r);
 });
-for (const p of eligible.slice(0, TARGET_COUNT)) {
-  p.target = true;
+// Most linked first; skip a work once one of its artists has reached the cap.
+const perArtist = new Map<string, number>();
+for (const p of eligible) {
+  const ids = p.artists.map((a) => a.id);
+  if (ids.some((id) => (perArtist.get(id) ?? 0) >= CONFIG.data.maxTargetsPerArtist)) continue;
+  for (const id of ids) perArtist.set(id, (perArtist.get(id) ?? 0) + 1);
+  p.candidate = true;
   p.image = rawById.get(p.id)!.image;
 }
 
@@ -166,10 +176,10 @@ mkdirSync("data", { recursive: true });
 writeFileSync(path.join("data", "paintings.json"), JSON.stringify(paintings, null, 1) + "\n");
 
 // ---------------------------------------------------------------- reporting
-const targets = paintings.filter((p) => p.target);
+const targets = paintings.filter((p) => p.candidate).slice(0, CONFIG.data.targetCount);
 const pct = (n: number, d: number) => `${((100 * n) / d).toFixed(1)}%`;
 console.log(`guessable: ${paintings.length} (>= ${MIN_SITELINKS_GUESSABLE} sitelinks)`);
-console.log(`target-eligible: ${eligible.length}; targets kept: ${targets.length}` +
+console.log(`target-eligible: ${eligible.length}; candidates after artist cap: ${paintings.filter((p) => p.candidate).length}; first ${targets.length}` +
   (targets.length ? ` (sitelinks ${targets.at(-1)!.sitelinks}..${targets[0].sitelinks})` : ""));
 
 if (process.argv.includes("--report")) {

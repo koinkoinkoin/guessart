@@ -60,15 +60,18 @@ export function loadStore(): Store {
   return JSON.parse(readFileSync(path.join(CACHE, "entities.json"), "utf8"));
 }
 
+/** Sitelink count per work, from the cached SPARQL results. */
 export function loadSitelinks(): Map<string, number> {
   const dir = path.join(CACHE, "sitelinks");
   const result = new Map<string, number>();
   if (!existsSync(dir)) return result;
   for (const file of readdirSync(dir)) {
+    // "<n>.csv" lists works with exactly n sitelinks; "extra.csv" has a count column.
     const n = Number(path.basename(file, ".csv"));
     for (const line of readFileSync(path.join(dir, file), "utf8").split(/\r?\n/).slice(1)) {
-      const id = line.trim().split("/").pop();
-      if (id && /^Q\d+$/.test(id)) result.set(id, n);
+      const [uri, count] = line.trim().split(",");
+      const id = uri.split("/").pop();
+      if (id && /^Q\d+$/.test(id)) result.set(id, Number.isNaN(n) ? Number(count) : n);
     }
   }
   return result;
