@@ -29,8 +29,6 @@ const SALT_FILE = path.join(CACHE, "tier-salt");
 const OUT_DIR = path.join("public", "t");
 const OUT_FILE = path.join("data", "images.json");
 
-/** Width requested from Commons (one of its standard thumbnail sizes). */
-const DOWNLOAD_WIDTH = 1280;
 /** Reject images whose longer side is below this. */
 const MIN_SIZE = 600;
 /** Commons machine-readable licence codes accepted for targets. */
@@ -38,8 +36,9 @@ const ACCEPTED_LICENCE = /^(pd|cc0)$/i;
 
 interface CommonsInfo {
   missing?: boolean;
-  url?: string;
   thumbUrl?: string;
+  thumbWidth?: number;
+  thumbHeight?: number;
   pageUrl?: string;
   width?: number;
   height?: number;
@@ -79,16 +78,22 @@ const text = (html: string | undefined): string | undefined =>
     .replace(/\s+/g, " ")
     .trim() || undefined;
 
-async function commonsInfo(files: string[], cache: Record<string, CommonsInfo>) {
-  const missing = files.filter((f) => !cache[f]);
-  for (let i = 0; i < missing.length; i += 50) {
-    const batch = missing.slice(i, i + 50);
+/**
+ * Wikimedia throttles downloads of originals and of non-standard thumbnail
+ * sizes: only the standard widths below are fetched.
+ */
+const STANDARD_WIDTHS = [1280, 960, 500];
+
+async function queryInfo(files: string[], width: number): Promise<Record<string, CommonsInfo>> {
+  const out: Record<string, CommonsInfo> = {};
+  for (let i = 0; i < files.length; i += 50) {
+    const batch = files.slice(i, i + 50);
     const params = new URLSearchParams({
       action: "query",
       titles: batch.map((f) => `File:${f}`).join("|"),
       prop: "imageinfo",
       iiprop: "url|size|mime|extmetadata",
-      iiurlwidth: String(DOWNLOAD_WIDTH),
+      iiurlwidth: String(width),
       iiextmetadatafilter: "License|LicenseShortName|LicenseUrl|Artist|Credit",
       format: "json",
       formatversion: "2",
@@ -103,13 +108,16 @@ async function commonsInfo(files: string[], cache: Record<string, CommonsInfo>) 
       const asked = (renamed.get(page.title) ?? page.title).replace(/^File:/, "");
       const ii = page.imageinfo?.[0];
       if (!ii) {
-        cache[asked] = { missing: true };
+        out[asked] = { missing: true };
         continue;
       }
       const meta = ii.extmetadata ?? {};
-      cache[asked] = {
-        url: ii.url,
-        thumbUrl: ii.thumburl,
+      out[asked] = {
+        // A real thumbnail only: when the original is not wider than the
+        // requested width, the API hands back the original itself.
+        thumbUrl: ii.width > width ? ii.thumburl : undefined,
+        thumbWidth: ii.thumbwidth,
+        thumbHeight: ii.thumbheight,
         pageUrl: ii.descriptionurl,
         width: ii.width,
         height: ii.height,
@@ -121,10 +129,22 @@ async function commonsInfo(files: string[], cache: Record<string, CommonsInfo>) 
         credit: text(meta.Credit?.value),
       };
     }
-    writeFileSync(INFO_FILE, JSON.stringify(cache));
-    console.log(`commons info: ${Math.min(i + 50, missing.length)}/${missing.length}`);
     await sleep(1000);
   }
+  return out;
+}
+
+/** Licence and thumbnail of each file, at the largest standard width below its own. */
+async function commonsInfo(files: string[], cache: Record<string, CommonsInfo>) {
+  let pending = files.filter((f) => !cache[f]);
+  for (const width of STANDARD_WIDTHS) {
+    if (!pending.length) break;
+    const found = await queryInfo(pending, width);
+    for (const f of pending) if (found[f]) cache[f] = found[f];
+    pending = pending.filter((f) => found[f] && !found[f].missing && !found[f].thumbUrl);
+  }
+  writeFileSync(INFO_FILE, JSON.stringify(cache));
+  console.log(`commons info: +${files.length}`);
 }
 
 function salt(): string {
@@ -161,9 +181,9 @@ async function main() {
     if (!cache[p.image!])
       await commonsInfo(candidates.slice(i, i + 50).map((c) => c.image!), cache);
     const info = cache[p.image!];
-    if (!info || info.missing || !info.thumbUrl) { reject(p, "file not found on Commons"); continue; }
+    if (!info || info.missing) { reject(p, "file not found on Commons"); continue; }
     if (!info.licence || !ACCEPTED_LICENCE.test(info.licence)) { reject(p, `licence ${info.licence ?? "unknown"}`); continue; }
-    if (Math.max(info.width ?? 0, info.height ?? 0) < MIN_SIZE) { reject(p, "image too small"); continue; }
+    if (!info.thumbUrl || Math.max(info.thumbWidth ?? 0, info.thumbHeight ?? 0) < MIN_SIZE) { reject(p, "image too small"); continue; }
 
     const cached = path.join(IMAGE_CACHE, createHash("sha1").update(p.image!).digest("hex"));
     if (!existsSync(cached)) {

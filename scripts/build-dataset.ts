@@ -14,6 +14,7 @@ import { MOVEMENTS, type MovementId } from "../src/taxonomy/movements.ts";
 import { ARTIST_CITIZENSHIP_FIXES, COUNTRIES, type CountryId } from "../src/taxonomy/countries.ts";
 import { GENRES, type GenreId } from "../src/taxonomy/genres.ts";
 import { CONFIG } from "../src/config.ts";
+import { IMAGE_OVERRIDES } from "../src/taxonomy/images.ts";
 import { MUSEUM_ALIASES } from "../src/taxonomy/museums.ts";
 
 const MIN_SITELINKS_GUESSABLE = CONFIG.data.minSitelinksGuessable;
@@ -169,7 +170,7 @@ for (const p of eligible) {
   if (ids.some((id) => (perArtist.get(id) ?? 0) >= CONFIG.data.maxTargetsPerArtist)) continue;
   for (const id of ids) perArtist.set(id, (perArtist.get(id) ?? 0) + 1);
   p.candidate = true;
-  p.image = rawById.get(p.id)!.image;
+  p.image = IMAGE_OVERRIDES[p.id] ?? rawById.get(p.id)!.image;
 }
 
 mkdirSync("data", { recursive: true });
